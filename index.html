@@ -139,9 +139,19 @@
       if (typeof device.watchAdvertisements !== 'function') {
         setStatus('watchAdvertisements() wordt niet ondersteund in deze browser.', true); return;
       }
-      device.addEventListener('advertisementreceived', handleAdvert);
+      let any = 0, c0 = 0;
+      device.addEventListener('advertisementreceived', ev => {
+        any++;
+        if (ev.manufacturerData) ev.manufacturerData.forEach((_, id) => { if ((id & 0xFF) === 0xC0) c0++; });
+        handleAdvert(ev);
+      });
       await device.watchAdvertisements();
-      setStatus('Luistert. Ga op de weegschaal staan.');
+      setStatus('Luistert 15 s… Zorg dat de weegschaal wakker is.');
+      setTimeout(() => {
+        if (c0 > 0) setStatus(`✔ Dit is de weegschaal (${c0} C0-pakketten). Ga erop staan.`);
+        else if (any > 0) setStatus(`✘ Niet de weegschaal: ${any} pakketten, geen C0. Herlaad en kies een ander apparaat.`, true);
+        else setStatus('✘ Geen pakketten ontvangen. Weegschaal wakker? Anders herladen en ander apparaat kiezen.', true);
+      }, 15000);
     } catch (e) {
       setStatus(`Fout: ${e.name}: ${e.message}`, true); log(`fout: ${e.name}: ${e.message}`);
     }
