@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Weegschaal Test v1.01</title>
+<title>Weegschaal Test v1.03</title>
 <style>
   :root { --bg:#f6f6f4; --fg:#1d1d1b; --muted:#6b6b66; --card:#fff; --line:#e2e2dd; --accent:#1f6f5c; --warn:#a4462b; }
   @media (prefers-color-scheme: dark) {
@@ -30,7 +30,7 @@
 </head>
 <body>
 <main>
-  <h1>Weegschaal test <small style="font-weight:400;color:var(--muted)">v1.01</small></h1>
+  <h1>Weegschaal test <small style="font-weight:400;color:var(--muted)">v1.03</small></h1>
   <p class="sub">Leest OKOK/Chipsea-advertenties (formaat C0) via Web Bluetooth. Open deze pagina in Bluefy.</p>
 
   <div class="card">
@@ -120,6 +120,12 @@
   }
   function entries(md) {
     if (!md) return [];
+    // Bluefy: one DataView with raw bytes, company ID (little-endian) first
+    if (md instanceof DataView || md instanceof ArrayBuffer || ArrayBuffer.isView(md)) {
+      const dv = toDV(md);
+      if (!dv || dv.byteLength < 2) return [];
+      return [[dv.getUint16(0, true), new DataView(dv.buffer, dv.byteOffset + 2, dv.byteLength - 2)]];
+    }
     if (typeof md.forEach === 'function' && typeof md.get === 'function') {
       const out = []; md.forEach((v, k) => out.push([Number(k), toDV(v)])); return out;
     }
@@ -161,6 +167,8 @@
     });
   }
 
+  const errText = e => (e && (e.name || e.message)) ? `${e.name}: ${e.message}` : `geannuleerd of onbekende fout (${String(e)})`;
+
   async function pick(filtered) {
     try {
       const opts = filtered
@@ -181,14 +189,15 @@
         try { handleAdvert(ev); } catch (e) { log(`verwerkfout: ${e.name}: ${e.message}`); }
       });
       await device.watchAdvertisements();
-      setStatus('Luistert 15 s… Zorg dat de weegschaal wakker is.');
-      setTimeout(() => {
-        if (c0 > 0) setStatus(`✔ Dit is de weegschaal (${c0} C0-pakketten). Ga erop staan.`);
-        else if (any > 0) setStatus(`✘ Niet de weegschaal: ${any} pakketten, geen C0. Herlaad en kies een ander apparaat.`, true);
-        else setStatus('✘ Geen pakketten ontvangen. Weegschaal wakker? Anders herladen en ander apparaat kiezen.', true);
-      }, 15000);
+      const t0 = Date.now();
+      const tick = () => {
+        const sec = Math.round((Date.now() - t0) / 1000);
+        if (c0 > 0) setStatus(`✔ Weegschaal gevonden: ${c0} C0-pakketten (${any} totaal, ${sec} s). Ga erop staan.`);
+        else setStatus(`Luistert ${sec} s… ${any} pakketten ontvangen, geen C0. Tik op de weegschaal of ga erop staan.`, sec > 60 && any === 0);
+      };
+      tick(); setInterval(tick, 1000);
     } catch (e) {
-      setStatus(`Fout: ${e.name}: ${e.message}`, true); log(`fout: ${e.name}: ${e.message}`);
+      setStatus(`Fout: ${errText(e)}`, true); log(`fout: ${errText(e)}`);
     }
   }
 
@@ -198,7 +207,7 @@
       await navigator.bluetooth.requestLEScan({ acceptAllAdvertisements: true, keepRepeatedDevices: true });
       setStatus('Scant alle advertenties. Ga op de weegschaal staan.');
     } catch (e) {
-      setStatus(`Fout: ${e.name}: ${e.message}`, true); log(`fout: ${e.name}: ${e.message}`);
+      setStatus(`Fout: ${errText(e)}`, true); log(`fout: ${errText(e)}`);
     }
   }
 
