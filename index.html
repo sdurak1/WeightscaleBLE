@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Weegschaal Test v1.03</title>
+<title>Weegschaal Test v1.04</title>
 <style>
   :root { --bg:#f6f6f4; --fg:#1d1d1b; --muted:#6b6b66; --card:#fff; --line:#e2e2dd; --accent:#1f6f5c; --warn:#a4462b; }
   @media (prefers-color-scheme: dark) {
@@ -30,7 +30,7 @@
 </head>
 <body>
 <main>
-  <h1>Weegschaal test <small style="font-weight:400;color:var(--muted)">v1.03</small></h1>
+  <h1>Weegschaal test <small style="font-weight:400;color:var(--muted)">v1.04</small></h1>
   <p class="sub">Leest OKOK/Chipsea-advertenties (formaat C0) via Web Bluetooth. Open deze pagina in Bluefy.</p>
 
   <div class="card">
@@ -43,8 +43,8 @@
   <div class="card">
     <div class="label">Verbinden</div>
     <div id="status">Controleren…</div>
-    <button id="btnFilter">1. Zoek weegschaal (gefilterd)</button>
-    <button id="btnAll" class="secondary">2. Toon alle apparaten</button>
+    <button id="btnFilter">1. Ververs (opent lijst, sluit die weer)</button>
+    <button id="btnAll" class="secondary">2. Kies weegschaal</button>
     <button id="btnScan" class="secondary" hidden>3. Scan alle advertenties (requestLEScan)</button>
   </div>
 
@@ -169,36 +169,73 @@
 
   const errText = e => (e && (e.name || e.message)) ? `${e.name}: ${e.message}` : `geannuleerd of onbekende fout (${String(e)})`;
 
+  const DEV_KEY = 'okok-device-id';
+  let watched = null, any = 0, c0 = 0, t0 = 0, ctrl = null, restarts = 0;
+
+  function onAdvert(ev) {
+    any++;
+    try { entries(ev.manufacturerData).forEach(([id]) => { if ((id & 0xFF) === 0xC0) c0++; }); }
+    catch (e) { log(`telfout: ${e.message}`); }
+    try { handleAdvert(ev); } catch (e) { log(`verwerkfout: ${errText(e)}`); }
+  }
+
+  // Bluefy appears to deliver adverts only while a scan runs, so restart the watch every few seconds.
+  async function rewatch() {
+    if (!watched) return;
+    try {
+      if (ctrl) ctrl.abort();
+      if (typeof watched.unwatchAdvertisements === 'function') { try { watched.unwatchAdvertisements(); } catch {} }
+      ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      await watched.watchAdvertisements(ctrl ? { signal: ctrl.signal } : undefined);
+      restarts++;
+    } catch (e) { if (restarts === 0) log(`watch-fout: ${errText(e)}`); }
+  }
+
+  async function startWatch(device) {
+    if (typeof device.watchAdvertisements !== 'function') {
+      setStatus('watchAdvertisements() wordt niet ondersteund in deze browser.', true); return;
+    }
+    if (watched !== device) {
+      watched = device; any = 0; c0 = 0; t0 = Date.now();
+      device.addEventListener('advertisementreceived', onAdvert);
+      try { localStorage.setItem(DEV_KEY, device.id); } catch {}
+    }
+    await rewatch();
+    if (!startWatch.timer) {
+      startWatch.timer = setInterval(rewatch, 3000);
+      setInterval(() => {
+        const sec = Math.round((Date.now() - t0) / 1000);
+        if (c0 > 0) setStatus(`✔ Luistert naar weegschaal: ${c0} C0-pakketten (${sec} s).`);
+        else setStatus(`Luistert ${sec} s… ${any} pakketten, nog geen C0. Ga op de weegschaal staan.`);
+      }, 1000);
+    }
+  }
+
+  // Opening the chooser makes Bluefy scan; also used as manual refresh.
   async function pick(filtered) {
     try {
       const opts = filtered
         ? { filters: C0_IDS.map(companyIdentifier => ({ manufacturerData: [{ companyIdentifier }] })),
             optionalManufacturerData: C0_IDS }
         : { acceptAllDevices: true, optionalManufacturerData: C0_IDS };
-      setStatus('Kies het apparaat in de lijst (N/A, sterkste signaal).');
       const device = await navigator.bluetooth.requestDevice(opts);
       log(`gekozen: ${device.name || 'N/A'} (${device.id})`);
-      if (typeof device.watchAdvertisements !== 'function') {
-        setStatus('watchAdvertisements() wordt niet ondersteund in deze browser.', true); return;
-      }
-      let any = 0, c0 = 0;
-      device.addEventListener('advertisementreceived', ev => {
-        any++;
-        try { entries(ev.manufacturerData).forEach(([id]) => { if ((id & 0xFF) === 0xC0) c0++; }); }
-        catch (e) { log(`telfout: ${e.message}`); }
-        try { handleAdvert(ev); } catch (e) { log(`verwerkfout: ${e.name}: ${e.message}`); }
-      });
-      await device.watchAdvertisements();
-      const t0 = Date.now();
-      const tick = () => {
-        const sec = Math.round((Date.now() - t0) / 1000);
-        if (c0 > 0) setStatus(`✔ Weegschaal gevonden: ${c0} C0-pakketten (${any} totaal, ${sec} s). Ga erop staan.`);
-        else setStatus(`Luistert ${sec} s… ${any} pakketten ontvangen, geen C0. Tik op de weegschaal of ga erop staan.`, sec > 60 && any === 0);
-      };
-      tick(); setInterval(tick, 1000);
+      await startWatch(device);
     } catch (e) {
-      setStatus(`Fout: ${errText(e)}`, true); log(`fout: ${errText(e)}`);
+      if (watched) { log('keuzelijst gesloten'); rewatch(); }
+      else { setStatus(`Fout: ${errText(e)}`, true); log(`fout: ${errText(e)}`); }
     }
+  }
+
+  async function autoStart() {
+    if (typeof navigator.bluetooth.getDevices !== 'function') { log('getDevices() niet beschikbaar: kies de weegschaal via knop 2.'); return; }
+    try {
+      const saved = (() => { try { return localStorage.getItem(DEV_KEY); } catch { return null; } })();
+      const devs = await navigator.bluetooth.getDevices();
+      const dev = devs.find(d => d.id === saved);
+      if (dev) { log(`onthouden weegschaal: ${dev.id}`); await startWatch(dev); }
+      else log(`geen onthouden weegschaal (${devs.length} toegestane apparaten): kies via knop 2.`);
+    } catch (e) { log(`getDevices-fout: ${errText(e)}`); }
   }
 
   async function scanAll() {
@@ -231,6 +268,7 @@
     setStatus('Web Bluetooth beschikbaar.' +
       (typeof navigator.bluetooth.requestLEScan === 'function' ? ' requestLEScan ook beschikbaar.' : ''));
     if (typeof navigator.bluetooth.requestLEScan === 'function') $('btnScan').hidden = false;
+    autoStart();
   }
 })();
 </script>
